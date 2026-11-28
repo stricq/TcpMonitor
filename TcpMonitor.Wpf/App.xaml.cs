@@ -12,11 +12,9 @@ using Str.MvvmCommon.Core;
 using TcpMonitor.Domain.Contracts;
 
 using TcpMonitor.Repository.IpService;
-using TcpMonitor.Repository.Mappings;
 using TcpMonitor.Repository.Repositories;
 using TcpMonitor.Repository.Services;
 
-using TcpMonitor.Wpf.Mappings;
 using TcpMonitor.Wpf.Views;
 
 
@@ -71,8 +69,6 @@ internal sealed partial class App : Application {
     #region Private Methods
 
     private static void ConfigureServices(IServiceCollection services, IConfiguration configuration) {
-        services.AddAutoMapper(typeof(ViewEntityMappingConfiguration), typeof(DomainModelMappingConfiguration));
-
         services.AddStrDialogView();
 
         services.AddSingleton<IWindowSettingsRepository, SettingsRepository>();

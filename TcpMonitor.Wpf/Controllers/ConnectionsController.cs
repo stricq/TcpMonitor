@@ -4,8 +4,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text.RegularExpressions;
 using System.Windows.Threading;
 
-using AutoMapper;
-
 using Str.Common.Core;
 using Str.Common.Extensions;
 using Str.Common.Messages;
@@ -16,6 +14,7 @@ using TcpMonitor.Domain.Contracts;
 using TcpMonitor.Domain.Models;
 
 using TcpMonitor.Wpf.Extensions;
+using TcpMonitor.Wpf.Mappings;
 using TcpMonitor.Wpf.ViewEntities;
 using TcpMonitor.Wpf.ViewModels;
 
@@ -45,7 +44,6 @@ public sealed class ConnectionsController : IController, IMessageReceiver {
 
     private readonly ConnectionViewEntityComparer comparer;
 
-    private readonly IMapper    mapper;
     private readonly IMessenger messenger;
 
     private readonly IConnectionsService connectionService;
@@ -55,12 +53,11 @@ public sealed class ConnectionsController : IController, IMessageReceiver {
 
     #region Constructor
 
-    public ConnectionsController(ConnectionsViewModel viewModel, IMapper mapper, IMessenger messenger, IConnectionsService connectionService, ICapturePackets capturePackets) {
+    public ConnectionsController(ConnectionsViewModel viewModel, IMessenger messenger, IConnectionsService connectionService, ICapturePackets capturePackets) {
         this.viewModel = viewModel;
 
         this.viewModel.Connections = [];
 
-        this.mapper    = mapper;
         this.messenger = messenger;
 
         this.connectionService = connectionService;
@@ -178,7 +175,7 @@ public sealed class ConnectionsController : IController, IMessageReceiver {
             bool isSourceLocal      = connectionService.IsLocalAddress(packet.SourceEndPoint);
             bool isDestinationLocal = connectionService.IsLocalAddress(packet.DestinationEndPoint);
 
-            DomainConnection connection = mapper.Map<DomainConnection>(packet);
+            DomainConnection connection = MapFromDomainPacket.ToDomainConnection(packet);
 
             if ((isSourceLocal && isDestinationLocal) || isSourceLocal) {
                 connection.Key = packet.Key1;
@@ -216,7 +213,7 @@ public sealed class ConnectionsController : IController, IMessageReceiver {
                     join row2 in connections on row1.Key equals row2.Key
                   select new { Mod = row1, Match = row2 }).ToList();
 
-        mods.ForEach(set => mapper.Map(set.Mod, set.Match));
+        mods.ForEach(set => MapFromDomainConnection.ToDomainConnection(set.Mod, set.Match));
 
         List<DomainConnection> adds = [
             .. from row1 in incoming
@@ -278,7 +275,7 @@ public sealed class ConnectionsController : IController, IMessageReceiver {
             if ((set.Mod.Pid > 0 && set.Match.Pid < 1) || set.Mod.ProcessName != set.Match.ProcessName || set.Mod.State != set.Match.State || set.Mod.LocalHostName != set.Match.LocalHostName || set.Mod.RemoteHostName != set.Match.RemoteHostName) {
                 set.Match.HasChanged = set.Mod.State != set.Match.State;
 
-                mapper.Map(set.Mod, set.Match);
+                MapFromDomainConnection.ToConnectionViewEntity(set.Mod, set.Match);
             }
         });
 
@@ -290,7 +287,7 @@ public sealed class ConnectionsController : IController, IMessageReceiver {
              select row1
         ];
 
-        List<ConnectionViewEntity> added = mapper.Map<List<ConnectionViewEntity>>(adds.Where(add => !String.IsNullOrEmpty(add.ProcessName)));
+        List<ConnectionViewEntity> added = MapFromDomainConnection.ToConnectionViewEntity(adds.Where(add => !String.IsNullOrEmpty(add.ProcessName)));
 
         added.ForEach(add => add.IsNew = true);
 

@@ -40,7 +40,7 @@ public class DomainConnection {
 
     public required string ConnectionType { get; init; }
 
-    public required string State { get; init; }
+    public required string State { get; set; }
 
     public IPEndPoint? LocalEndPoint { get; set; }
 

@@ -28,7 +28,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="AutoMapper" Version="[14.0.0]" />
     <PackageReference Include="STR.Common" Version="9.0.1" />
     <PackageReference Include="STR.DialogView" Version="9.0.0" />
     <PackageReference Include="STR.MvvmCommon" Version="9.0.0" />

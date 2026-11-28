@@ -1,0 +1,285 @@
+﻿name: Build and Publish
+on:
+  push:
+  workflow_dispatch:
+
+env:
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
+  DOTNET_NOLOGO: true
+  NUGET_DIR: ${{ github.workspace }}/nuget
+  PUBLISH_DIR: ${{ github.workspace }}\artifacts\publish
+  INSTALLER_DIR: ${{ github.workspace }}\artifacts\installer
+
+permissions:
+  contents: write
+
+jobs:
+  build_publish:
+    if: ${{ startsWith(github.ref_name, 'prerelease') || startsWith(github.ref_name, 'release') }}
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Setup .Net
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 10.x
+        cache: true
+        cache-dependency-path: '**/packages.lock.json'
+
+    - name: Setup Environment Variables
+      shell: pwsh
+      run: |
+        $githubShaHash = '${{ github.sha }}'
+        $gitHash = $githubShaHash.Substring(0, 7)
+        $branchName = '${{ github.ref_name }}'
+        $values = $branchName -split '_', 2
+
+        if ($values.Count -ne 2) {
+          throw "Expected ref name format '<channel>_<version>' but got '$branchName'."
+        }
+
+        $branch = $values[0]
+        $version = $values[1]
+        $julianBuild = Get-Date -Format 'yyDDD'
+        $timestamp = Get-Date -Format 'yyDDDHHmm'
+
+        if ($branch -eq 'release') {
+          $branchVersion = "$version+$gitHash"
+          $isPrerelease = 'false'
+        }
+        else {
+          $branchVersion = "$version-pre.$timestamp+$gitHash"
+          $isPrerelease = 'true'
+        }
+
+        $versionParts = $version.Split('.')
+
+        if ($versionParts.Count -lt 3) {
+          throw "Expected semantic version with at least three parts but got '$version'."
+        }
+
+        $msiBaseVersion = @($versionParts[0], $versionParts[1], $versionParts[2]) -join '.'
+        $msiVersion = "$msiBaseVersion.$julianBuild"
+        $releaseTag = "v$branchVersion"
+        $msiName = "TcpMonitor-$branchVersion-win-x64.msi"
+
+        "BRANCH_VERSION=$branchVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "MSI_VERSION=$msiVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "RELEASE_TAG=$releaseTag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "IS_PRERELEASE=$isPrerelease" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "MSI_NAME=$msiName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+    - name: Restore Nuget Packages
+      shell: pwsh
+      run: dotnet restore .\TcpMonitor.sln --locked-mode
+
+    - name: Clean Release
+      shell: pwsh
+      run: dotnet clean .\TcpMonitor.sln --configuration Release
+
+    - name: Build Release
+      shell: pwsh
+      run: dotnet build .\TcpMonitor.sln --configuration Release --no-restore -p:Version="$env:BRANCH_VERSION" -p:PublishRepositoryUrl=true
+
+    - name: Publish WPF App
+      shell: pwsh
+      run: |
+        Remove-Item $env:PUBLISH_DIR -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Path $env:PUBLISH_DIR | Out-Null
+        dotnet publish .\TcpMonitor.Wpf\TcpMonitor.Wpf.csproj --configuration Release --no-restore --runtime win-x64 --self-contained false --output $env:PUBLISH_DIR -p:Version="$env:BRANCH_VERSION"
+
+    - name: Install WiX Toolset
+      shell: pwsh
+      run: |
+        $toolPath = Join-Path $env:USERPROFILE '.dotnet\tools'
+        $toolPath | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        $env:Path += ";$toolPath"
+
+        if (Get-Command wix -ErrorAction SilentlyContinue) {
+          dotnet tool update --global wix --version 7.0.0
+        }
+        else {
+          dotnet tool install --global wix --version 7.0.0
+        }
+
+        wix eula accept wix7
+
+    - name: Build MSI Installer
+      shell: pwsh
+      run: |
+        $sourceRoot = [System.IO.Path]::GetFullPath($env:PUBLISH_DIR)
+        $installerRoot = [System.IO.Path]::GetFullPath($env:INSTALLER_DIR)
+
+        Remove-Item $installerRoot -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Path $installerRoot | Out-Null
+
+        $files = Get-ChildItem -Path $sourceRoot -Recurse -File | Sort-Object FullName
+
+        if (-not $files) {
+          throw "No published files were found in '$sourceRoot'."
+        }
+
+        function Get-SafeId([string]$prefix, [string]$value) {
+          $normalized = [regex]::Replace($value, '[^A-Za-z0-9_]', '_')
+          $normalized = $normalized.Trim('_')
+
+          if ([string]::IsNullOrWhiteSpace($normalized)) {
+            $normalized = 'Root'
+          }
+
+          if ($normalized.Length -gt 60) {
+            $normalized = $normalized.Substring($normalized.Length - 60)
+          }
+
+          return "${prefix}_${normalized}"
+        }
+
+        function New-DirectoryNode([string]$id, [string]$name) {
+          return [ordered]@{
+            Id = $id
+            Name = $name
+            Children = [ordered]@{}
+            Components = @()
+          }
+        }
+
+        function Add-DirectoryNode($parentNode, [string]$segment, [string]$pathKey) {
+          if (-not $parentNode.Children.Contains($segment)) {
+            $parentNode.Children[$segment] = New-DirectoryNode (Get-SafeId 'DIR' $pathKey) $segment
+          }
+
+          return $parentNode.Children[$segment]
+        }
+
+        function ConvertTo-XmlAttribute([string]$value) {
+          return [System.Security.SecurityElement]::Escape($value)
+        }
+
+        function Add-ComponentNode($node, [int]$index, [string]$sourcePath) {
+          $node.Components += [ordered]@{
+            ComponentId = (Get-SafeId 'CMP' $index)
+            FileId = (Get-SafeId 'FIL' $index)
+            Source = $sourcePath
+          }
+        }
+
+        function Get-DirectoryXml($node, [string]$indent) {
+          $lines = New-Object System.Collections.Generic.List[string]
+
+          foreach ($component in $node.Components) {
+            $source = ConvertTo-XmlAttribute $component.Source
+            $lines.Add(('{0}<Component Id="{1}" Guid="*">' -f $indent, $component.ComponentId))
+            $lines.Add(('{0}  <File Id="{1}" Source="{2}" KeyPath="yes" />' -f $indent, $component.FileId, $source))
+            $lines.Add(('{0}</Component>' -f $indent))
+          }
+
+          foreach ($child in $node.Children.Values) {
+            $childName = ConvertTo-XmlAttribute $child.Name
+            $lines.Add(('{0}<Directory Id="{1}" Name="{2}">' -f $indent, $child.Id, $childName))
+
+            foreach ($line in (Get-DirectoryXml $child "$indent  ")) {
+              $lines.Add($line)
+            }
+
+            $lines.Add(('{0}</Directory>' -f $indent))
+          }
+
+          return $lines
+        }
+
+        function Get-ComponentRefs($node) {
+          $lines = New-Object System.Collections.Generic.List[string]
+
+          foreach ($component in $node.Components) {
+            $lines.Add(('      <ComponentRef Id="{0}" />' -f $component.ComponentId))
+          }
+
+          foreach ($child in $node.Children.Values) {
+            foreach ($line in (Get-ComponentRefs $child)) {
+              $lines.Add($line)
+            }
+          }
+
+          return $lines
+        }
+
+        $rootNode = New-DirectoryNode 'INSTALLFOLDER' 'TcpMonitor'
+        $componentIndex = 1
+
+        foreach ($file in $files) {
+          $relativePath = [System.IO.Path]::GetRelativePath($sourceRoot, $file.FullName)
+          $relativePath = $relativePath -replace '\\', '/'
+          $segments = $relativePath.Split('/')
+          $directorySegments = if ($segments.Length -gt 1) { $segments[0..($segments.Length - 2)] } else { @() }
+          $currentNode = $rootNode
+          $pathParts = @()
+
+          foreach ($segment in $directorySegments) {
+            $pathParts += $segment
+            $currentNode = Add-DirectoryNode $currentNode $segment ($pathParts -join '_')
+          }
+
+          Add-ComponentNode $currentNode $componentIndex $file.FullName
+          $componentIndex++
+        }
+
+        $directoryLines = New-Object System.Collections.Generic.List[string]
+        foreach ($line in (Get-DirectoryXml $rootNode '        ')) {
+          $directoryLines.Add($line)
+        }
+
+        $componentRefLines = New-Object System.Collections.Generic.List[string]
+        foreach ($line in (Get-ComponentRefs $rootNode)) {
+          $componentRefLines.Add($line)
+        }
+
+        $wxsPath = Join-Path $installerRoot 'TcpMonitor.Generated.wxs'
+        $msiPath = Join-Path $installerRoot $env:MSI_NAME
+        $directoryXml = [string]::Join([Environment]::NewLine, $directoryLines)
+        $componentRefXml = [string]::Join([Environment]::NewLine, $componentRefLines)
+
+        $wxsLines = @(
+          '<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">'
+          '  <Package'
+          '    Name="TcpMonitor"'
+          '    Manufacturer="stricq"'
+          ('    Version="{0}"' -f $env:MSI_VERSION)
+          '    UpgradeCode="f4c6f57b-c48a-47ea-b5c4-701769af6138"'
+          '    Language="1033"'
+          '    Scope="perMachine">'
+          '    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />'
+          '    <MediaTemplate EmbedCab="yes" />'
+          '    <StandardDirectory Id="ProgramFiles64Folder">'
+          '      <Directory Id="INSTALLFOLDER" Name="TcpMonitor">'
+          $directoryXml
+          '      </Directory>'
+          '    </StandardDirectory>'
+          '    <Feature Id="MainFeature" Title="TcpMonitor" Level="1">'
+          $componentRefXml
+          '    </Feature>'
+          '  </Package>'
+          '</Wix>'
+        )
+        $wxs = [string]::Join([Environment]::NewLine, $wxsLines)
+
+        Set-Content -Path $wxsPath -Value $wxs -Encoding utf8
+        wix build $wxsPath -arch x64 -o $msiPath
+
+        if (-not (Test-Path $msiPath)) {
+          throw "MSI output was not created at '$msiPath'."
+        }
+
+        if ($env:GITHUB_ENV) {
+          "MSI_PATH=$msiPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        }
+
+    - name: Create GitHub Release
+      uses: softprops/action-gh-release@v3
+      with:
+        tag_name: ${{ env.RELEASE_TAG }}
+        name: TcpMonitor ${{ env.BRANCH_VERSION }}
+        target_commitish: ${{ github.sha }}
+        generate_release_notes: true
+        prerelease: ${{ env.IS_PRERELEASE == 'true' }}
+        files: ${{ env.MSI_PATH }}

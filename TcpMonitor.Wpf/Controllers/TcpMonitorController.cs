@@ -3,8 +3,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Windows;
 using System.Windows.Threading;
 
-using AutoMapper;
-
 using Str.Common.Extensions;
 using Str.Common.Messages;
 
@@ -12,9 +10,8 @@ using Str.MvvmCommon.Contracts;
 using Str.MvvmCommon.Core;
 
 using TcpMonitor.Domain.Contracts;
-using TcpMonitor.Domain.Models;
 
-using TcpMonitor.Wpf.ViewEntities;
+using TcpMonitor.Wpf.Mappings;
 using TcpMonitor.Wpf.ViewModels;
 
 
@@ -31,7 +28,6 @@ public class TcpMonitorController : IController {
     private readonly TcpMonitorViewModel viewModel;
 
     private readonly IMessenger messenger;
-    private readonly IMapper mapper;
 
     private readonly IWindowSettingsRepository settingsRepository;
 
@@ -39,7 +35,7 @@ public class TcpMonitorController : IController {
 
     #region Constructor
 
-    public TcpMonitorController(TcpMonitorViewModel viewModel, IMessenger messenger, IMapper mapper, IWindowSettingsRepository settingsRepository) {
+    public TcpMonitorController(TcpMonitorViewModel viewModel, IMessenger messenger, IWindowSettingsRepository settingsRepository) {
         if (Application.Current != null) Application.Current.DispatcherUnhandledException += OnCurrentDispatcherUnhandledException;
 
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
@@ -51,7 +47,6 @@ public class TcpMonitorController : IController {
         this.viewModel = viewModel;
 
         this.messenger = messenger;
-        this.mapper = mapper;
 
         this.settingsRepository = settingsRepository;
     }
@@ -63,7 +58,7 @@ public class TcpMonitorController : IController {
     public int InitializePriority => 1000;
 
     public async Task InitializeAsync() {
-        viewModel.Settings = mapper.Map<WindowSettingsViewEntity>(await settingsRepository.LoadWindowSettingsAsync().Fire());
+        viewModel.Settings = MapFromDomainWindowSettings.ToWindowSettingsViewEntity(await settingsRepository.LoadWindowSettingsAsync().Fire());
 
         RegisterCommands();
     }
@@ -144,7 +139,7 @@ public class TcpMonitorController : IController {
     }
 
     private async Task SaveSettingsAsync() {
-        await settingsRepository.SaveWindowSettingsAsync(mapper.Map<DomainWindowSettings>(viewModel.Settings)).Fire();
+        await settingsRepository.SaveWindowSettingsAsync(MapFromWindowSettingsViewEntity.ToDomainWindowSettings(viewModel.Settings)).Fire();
     }
 
     #endregion Private Methods

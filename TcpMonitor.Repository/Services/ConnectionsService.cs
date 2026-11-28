@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Runtime.CompilerServices;
 
-using AutoMapper;
+using JetBrains.Annotations;
 
 using Str.Common.Extensions;
 
@@ -12,12 +12,14 @@ using TcpMonitor.Domain.Contracts;
 using TcpMonitor.Domain.Models;
 
 using TcpMonitor.Repository.IpService.Constants;
+using TcpMonitor.Repository.Mappings;
 using TcpMonitor.Repository.Models;
 
 
 namespace TcpMonitor.Repository.Services;
 
 
+[UsedImplicitly]
 public class ConnectionsService : IConnectionsService {
 
     #region Private Fields
@@ -30,15 +32,11 @@ public class ConnectionsService : IConnectionsService {
 
     private readonly Func<List<Connection>>[] tables;
 
-    private readonly IMapper mapper;
-
     #endregion Private Fields
 
     #region Constructor
 
-    public ConnectionsService(IMapper mapper, IIpHelperApi ipHelper) {
-        this.mapper = mapper;
-
+    public ConnectionsService(IIpHelperApi ipHelper) {
         this.ipHelper = ipHelper;
 
         dnsCache = new ConcurrentDictionary<IPAddress, string>();
@@ -59,7 +57,7 @@ public class ConnectionsService : IConnectionsService {
             if (task.IsCompletedSuccessfully) task.FireAndWait().ForEach(connections.Add);
         })).Fire();
 
-        return mapper.Map<List<DomainConnection>>(connections);
+        return MapFromConnection.MapToDomainConnection([.. connections]);
     }
 
     public async Task<string> GetHostNameAsync(IPEndPoint hostAddress) {
